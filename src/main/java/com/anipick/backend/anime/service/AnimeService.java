@@ -201,6 +201,24 @@ public class AnimeService {
     public AnimeDetailInfoResultDto getAnimeInfoDetail(Long animeId, Long userId) {
         AnimeDetailInfoItemDto animeDetailInfoItemDto = mapper.selectAnimeInfoDetail(animeId, userId);
 
+        List<String> ottLinkUrls = mapper.selectAnimeOtt(animeId);
+
+        Map<Ott, String> ottLinkByOtt = new EnumMap<>(Ott.class);
+        for (String linkUrl : ottLinkUrls) {
+            for (Ott ott : Ott.values()) {
+                if (linkUrl.contains(ott.getDomain())) {
+                    ottLinkByOtt.putIfAbsent(ott, linkUrl);
+                    break;
+                }
+            }
+        }
+
+        List<AnimeOtt> otts = Arrays.stream(Ott.values())
+                .sorted(Comparator.comparingInt(Ott::getOrder))
+                .map(ott -> new AnimeOtt(ott.getDomain(), ottLinkByOtt.get(ott)))
+                .toList();
+
+
         String airDate;
         AnimeDetailYearSeasonRankingDto yearSeasonRanking;
         if (animeDetailInfoItemDto.getStartDate() == null) {
@@ -261,6 +279,7 @@ public class AnimeService {
                 .status(animeDetailInfoItemDto.getStatus().getStatusName())
                 .age(animeDetailInfoItemDto.getAge())
                 .studios(studios)
+                .otts(otts)
                 .build();
     }
 

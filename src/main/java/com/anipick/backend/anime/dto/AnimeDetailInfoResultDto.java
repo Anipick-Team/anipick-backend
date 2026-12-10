@@ -34,4 +34,5 @@ public class AnimeDetailInfoResultDto {
     private String status;
     private String age;
     private List<StudioItemDto> studios;
+    private List<AnimeOtt> otts;
 }
