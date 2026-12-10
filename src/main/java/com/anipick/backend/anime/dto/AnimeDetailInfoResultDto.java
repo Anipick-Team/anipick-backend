@@ -42,5 +42,4 @@ public class AnimeDetailInfoResultDto {
     private AnimeSocialPhase socialPhase;
     private AnimeSocialMetric metric;
     private Long count;
-    private List<AnimeOtt> otts;
 }
