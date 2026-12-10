@@ -10,6 +10,7 @@ import com.anipick.backend.common.domain.SortOption;
 import com.anipick.backend.common.dto.CursorDto;
 import com.anipick.backend.common.util.LocalizationUtil;
 import com.anipick.backend.image.domain.ImageDefaults;
+import com.anipick.backend.ranking.service.RankingService;
 import com.anipick.backend.search.dto.StudioItemDto;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,6 +38,7 @@ public class AnimeService {
     private final StudioMapper studioMapper;
     private final ObjectMapper objectMapper;
     private final RedisTemplate<String, Object> redisTemplate;
+    private final RankingService rankingService;
 
     @Value("${anime.default-cover-url}")
     private String defaultCoverUrl;
@@ -70,15 +72,23 @@ public class AnimeService {
                 .endDate(endDate)
                 .build();
 
-        List<AnimeItemDto> nextSeasonAnimes = animeCacheService.getUpcomingSeasonAnimes(rangeDateRequestDto)
-                .stream()
-                .map(AnimeItemDto::animeTitleTranslationPick)
+        List<AnimeAllTitleImgDto> upcomingSeasonAnimes = animeCacheService.getUpcomingSeasonAnimes(rangeDateRequestDto);
+        Map<Long, List<String>> genresByAnimeId = getGenresByAnimeId(
+                upcomingSeasonAnimes.stream().map(AnimeAllTitleImgDto::getAnimeId).toList()
+        );
+        List<UpcomingSeasonAnimeItemDto> nextSeasonAnimes = upcomingSeasonAnimes.stream()
+                .map(dto -> new UpcomingSeasonAnimeItemDto(
+                        dto.getAnimeId(),
+                        LocalizationUtil.pickTitle(dto.getTitleMan(), dto.getTitleKor(), dto.getTitleEng(), dto.getTitleRom(), dto.getTitleNat()),
+                        dto.getCoverImageUrl(),
+                        genresByAnimeId.getOrDefault(dto.getAnimeId(), List.of())
+                ))
                 .collect(Collectors.toList());
 
         Collections.shuffle(nextSeasonAnimes);
 
         if (nextSeasonAnimes.size() > 10) {
-            List<AnimeItemDto> animes10SubList = nextSeasonAnimes.subList(0, 10);
+            List<UpcomingSeasonAnimeItemDto> animes10SubList = nextSeasonAnimes.subList(0, 10);
             return UpcomingSeasonResultDto.of(season, seasonYear, animes10SubList);
         }
         return UpcomingSeasonResultDto.of(season, seasonYear, nextSeasonAnimes);
@@ -193,13 +203,35 @@ public class AnimeService {
     public AnimeDetailInfoResultDto getAnimeInfoDetail(Long animeId, Long userId) {
         AnimeDetailInfoItemDto animeDetailInfoItemDto = mapper.selectAnimeInfoDetail(animeId, userId);
 
+        List<String> ottLinkUrls = mapper.selectAnimeOtt(animeId);
+
+        Map<Ott, String> ottLinkByOtt = new EnumMap<>(Ott.class);
+        for (String linkUrl : ottLinkUrls) {
+            for (Ott ott : Ott.values()) {
+                if (linkUrl.contains(ott.getDomain())) {
+                    ottLinkByOtt.putIfAbsent(ott, linkUrl);
+                    break;
+                }
+            }
+        }
+
+        List<AnimeOtt> otts = Arrays.stream(Ott.values())
+                .sorted(Comparator.comparingInt(Ott::getOrder))
+                .map(ott -> new AnimeOtt(ott.getDomain(), ottLinkByOtt.get(ott)))
+                .toList();
+
+
         String airDate;
+        AnimeDetailYearSeasonRankingDto yearSeasonRanking;
         if (animeDetailInfoItemDto.getStartDate() == null) {
             airDate = "미정";
+            // 방영 미정 애니는 연도-분기 별 랭킹 제외 대상
+            yearSeasonRanking = null;
         } else {
             LocalDate startDate = animeDetailInfoItemDto.getStartDate();
             Season season = Season.containsSeason(startDate);
             airDate = animeDetailInfoItemDto.getStartDate().getYear() + "년 " + season.getName();
+            yearSeasonRanking = getYearSeasonRanking(animeId, startDate.getYear(), season);
         }
 
         Long episodeCount;
@@ -263,6 +295,7 @@ public class AnimeService {
                 .genres(genres)
                 .episode(episodeCount)
                 .airDate(airDate)
+                .yearSeasonRanking(yearSeasonRanking)
                 .status(animeDetailInfoItemDto.getStatus().getStatusName())
                 .age(animeDetailInfoItemDto.getAge())
                 .studios(studios)
@@ -270,7 +303,21 @@ public class AnimeService {
                 .socialPhase(socialIndicator.getPhase())
                 .metric(socialIndicator.getMetric())
                 .count(socialIndicator.getCount())
+                .otts(otts)
                 .build();
+    }
+
+    /**
+     * 애니 상세의 연도-분기 별 랭킹 순위
+     *
+     * @return 랭킹 제외 대상(성인, 장르 없음)이면 null
+     */
+    private AnimeDetailYearSeasonRankingDto getYearSeasonRanking(Long animeId, int year, Season season) {
+        Long rank = rankingService.getYearSeasonRank(animeId, year, season.getCode());
+        if (rank == null) {
+            return null;
+        }
+        return AnimeDetailYearSeasonRankingDto.of(year, season.getCode(), rank);
     }
 
     /**
@@ -566,35 +613,48 @@ public class AnimeService {
                         item -> item
                 ));
 
-        List<AnimeItemDto> animeItemDtoList;
+        List<AnimeWeekScheduleDto> sortedSchedules;
 
         // 기본값은 인기순이기에 default 로 설정
         switch (sortOption) {
-            case LATEST -> animeItemDtoList = animeWeekScheduleDtos.stream()
+            case LATEST -> sortedSchedules = animeWeekScheduleDtos.stream()
                                                     .filter(item -> map.containsKey(item.getAnimeId()))
                                                     .sorted(Comparator.comparing(AnimeWeekScheduleDto::getLatestRank))
-                                                    .map(AnimeWeekScheduleDto::toAnimeItem)
                                                     .toList();
-            default -> animeItemDtoList = animeWeekScheduleDtos.stream()
+            default -> sortedSchedules = animeWeekScheduleDtos.stream()
                                                     .filter(item -> map.containsKey(item.getAnimeId()))
                                                     .sorted(Comparator.comparing(AnimeWeekScheduleDto::getPopularityRank))
-                                                    .map(AnimeWeekScheduleDto::toAnimeItem)
                                                     .toList();
         }
 
-        List<AnimeItemDto> sortedResults = new ArrayList<>();
+        Map<Long, List<String>> genresByAnimeId = getGenresByAnimeId(
+                sortedSchedules.stream().map(AnimeWeekScheduleDto::getAnimeId).toList()
+        );
+        List<DayOfWeekAnimeItemDto> sortedResults = new ArrayList<>();
 
-        for (AnimeItemDto animeItemDto : animeItemDtoList) {
-            Long animeId = animeItemDto.getAnimeId();
+        for (AnimeWeekScheduleDto schedule : sortedSchedules) {
+            Long animeId = schedule.getAnimeId();
             AnimeAllTitleImgDto animeAllTitleImgDto = map.get(animeId);
 
-            AnimeItemDto result = AnimeItemDto.animeTitleTranslationPick(animeAllTitleImgDto);
+            DayOfWeekAnimeItemDto result = new DayOfWeekAnimeItemDto(
+                    animeId,
+                    LocalizationUtil.pickTitle(
+                            animeAllTitleImgDto.getTitleMan(),
+                            animeAllTitleImgDto.getTitleKor(),
+                            animeAllTitleImgDto.getTitleEng(),
+                            animeAllTitleImgDto.getTitleRom(),
+                            animeAllTitleImgDto.getTitleNat()
+                    ),
+                    animeAllTitleImgDto.getCoverImageUrl(),
+                    genresByAnimeId.getOrDefault(animeId, List.of()),
+                    animeAllTitleImgDto.getNextEpisode()
+            );
             sortedResults.add(result);
         }
 
         int index = getIndex(sortedResults, lastId);
 
-        List<AnimeItemDto> result = new ArrayList<>();
+        List<DayOfWeekAnimeItemDto> result = new ArrayList<>();
 
         int end = (int) Math.min(index + size, sortedResults.size());
 
@@ -654,6 +714,9 @@ public class AnimeService {
                 mapper.selectComingSoonLatestAnimes(comingSoonRequestDto).stream()
                         .map(ComingSoonItemBasicDto::animeTitleTranslationPick)
                         .toList();
+        Map<Long, List<String>> genresByAnimeId = getGenresByAnimeId(
+                latestSortAnimes.stream().map(ComingSoonItemBasicDto::getAnimeId).toList()
+        );
 
         List<ComingSoonItemDto> items = latestSortAnimes.stream()
                 .map(b -> new ComingSoonItemDto(
@@ -661,7 +724,8 @@ public class AnimeService {
                         b.getTitle(),
                         b.getCoverImageUrl(),
                         b.getStartDate(),
-                        b.getIsAdult()
+                        b.getIsAdult(),
+                        genresByAnimeId.getOrDefault(b.getAnimeId(), List.of())
                 ))
                 .collect(Collectors.toList());
 
@@ -690,6 +754,9 @@ public class AnimeService {
                         .stream()
                         .map(ComingSoonItemPopularityDto::animeTitleTranslationPick)
                         .toList();
+        Map<Long, List<String>> genresByAnimeId = getGenresByAnimeId(
+                popularitySortAnimes.stream().map(ComingSoonItemPopularityDto::getAnimeId).toList()
+        );
 
         Long nextId;
 
@@ -705,7 +772,8 @@ public class AnimeService {
                         b.getTitle(),
                         b.getCoverImageUrl(),
                         b.getStartDate(),
-                        b.getIsAdult()
+                        b.getIsAdult(),
+                        genresByAnimeId.getOrDefault(b.getAnimeId(), List.of())
                 ))
                 .collect(Collectors.toList());
 
@@ -735,6 +803,9 @@ public class AnimeService {
         List<ComingSoonItemBasicDto> typeCovertAnimes = starDateSortAnimes.stream()
                 .map(ComingSoonItemBasicDto::animeTitleTranslationPick)
                 .collect(Collectors.toList());
+        Map<Long, List<String>> genresByAnimeId = getGenresByAnimeId(
+                typeCovertAnimes.stream().map(ComingSoonItemBasicDto::getAnimeId).toList()
+        );
 
         List<ComingSoonItemDto> items = typeCovertAnimes.stream()
                 .map(b -> new ComingSoonItemDto(
@@ -742,7 +813,8 @@ public class AnimeService {
                         b.getTitle(),
                         b.getCoverImageUrl(),
                         b.getStartDate(),
-                        b.getIsAdult()
+                        b.getIsAdult(),
+                        genresByAnimeId.getOrDefault(b.getAnimeId(), List.of())
                 ))
                 .collect(Collectors.toList());
 
@@ -871,6 +943,18 @@ public class AnimeService {
         return AnimeDetailInfoReviewsPageDto.of(totalCount, cursor, items);
     }
 
+    private Map<Long, List<String>> getGenresByAnimeId(List<Long> animeIds) {
+        if (animeIds.isEmpty()) {
+            return Map.of();
+        }
+
+        return genreMapper.selectGenresByAnimeIds(animeIds).stream()
+                .collect(Collectors.groupingBy(
+                        AnimeGenreDto::getAnimeId,
+                        Collectors.mapping(AnimeGenreDto::getGenreName, Collectors.toList())
+                ));
+    }
+
     /**
      * 유저의 프로필 사진 URL 생성
      *
@@ -884,7 +968,7 @@ public class AnimeService {
      * 인덱스 찾기
      *
      */
-    private static int getIndex(List<AnimeItemDto> dtos, Long lastId) {
+    private static int getIndex(List<DayOfWeekAnimeItemDto> dtos, Long lastId) {
         int index = 0;
         if (lastId == null) {
             return index;

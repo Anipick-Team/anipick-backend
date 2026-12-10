@@ -300,6 +300,14 @@
           AND u.deleted_at IS NULL
     </select>
 
+    <select id="selectAnimeOtt" resultType="string">
+        SELECT link_url
+        FROM anime_ott_display
+        WHERE anime_id = #{animeId}
+          AND link_url IS NOT NULL
+          AND TRIM(link_url) != ''
+    </select>
+
     <select id="selectAnimeInfoRecommendationsByAnimeId" resultType="com.anipick.backend.anime.dto.AnimeAllTitleImgDto">
         SELECT a.anime_id AS animeId,
                a.title_kor_manual AS titleMan,
@@ -568,7 +576,8 @@
                a.title_english AS titleEng,
                a.title_kor_manual AS titleMan,
                a.title_romaj AS titleRom,
-               a.title_native AS titleNat
+               a.title_native AS titleNat,
+               a.next_episode AS nextEpisode
         FROM Anime a
         WHERE a.anime_id IN
         <foreach collection="animeIds" item="animeId" open="(" close=")" separator=",">

@@ -5,6 +5,7 @@ import com.anipick.backend.anime.domain.AnimeSocialPhase;
 import com.anipick.backend.anime.domain.AnimeStatus;
 import com.anipick.backend.search.dto.StudioItemDto;
 import com.anipick.backend.user.domain.UserAnimeOfStatus;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -30,6 +31,9 @@ public class AnimeDetailInfoResultDto {
     private List<GenreDto> genres;
     private Long episode;
     private String airDate;
+    // 랭킹 제외 대상(방영 미정, 성인, 장르 없음)이면 null -> 응답에서 제외
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private AnimeDetailYearSeasonRankingDto yearSeasonRanking;
     private String status;
     private String age;
     private List<StudioItemDto> studios;
@@ -38,4 +42,5 @@ public class AnimeDetailInfoResultDto {
     private AnimeSocialPhase socialPhase;
     private AnimeSocialMetric metric;
     private Long count;
+    private List<AnimeOtt> otts;
 }
