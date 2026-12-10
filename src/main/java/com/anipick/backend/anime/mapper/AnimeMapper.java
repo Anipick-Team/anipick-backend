@@ -86,6 +86,4 @@ public interface AnimeMapper {
     );
 
     List<AnimeAllTitleImgDto> selectNotAdultInAnimeIds(@Param(value = "animeIds") List<Long> animeIds);
-
-    List<String> selectAnimeOtt(@Param(value = "animeId") Long animeId);
 }
